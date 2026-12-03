@@ -8,9 +8,13 @@ header('Access-Control-Allow-Methods: GET, OPTIONS');
 header('Access-Control-Allow-Headers: Content-Type, Authorization');
 header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
 
-function mdrrmoIncidentListResponse(int $statusCode, array $payload): void {
+function mdrrmoIncidentListResponse(int $statusCode, array $payload): void
+{
     http_response_code($statusCode);
-    echo json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+    echo json_encode(
+        $payload,
+        JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE
+    );
     exit;
 }
 
@@ -21,6 +25,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 
 if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
     header('Allow: GET, OPTIONS');
+
     mdrrmoIncidentListResponse(405, [
         'success' => false,
         'message' => 'Method not allowed. Use GET.'
@@ -28,23 +33,29 @@ if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
 }
 
 try {
-    // FIXED: Correct PHP directory constant
+    // Locate the database connection helper.
     $databaseFile = dirname(__DIR__, 3) . '/src/db_connection.php';
 
     if (!is_file($databaseFile) || !is_readable($databaseFile)) {
-        throw new RuntimeException('Database connection helper not found: ' . $databaseFile);
+        throw new RuntimeException(
+            'Database connection helper not found.'
+        );
     }
 
     require_once $databaseFile;
 
     if (!function_exists('getDatabaseConnection')) {
-        throw new RuntimeException('getDatabaseConnection() is not defined.');
+        throw new RuntimeException(
+            'getDatabaseConnection() is not defined.'
+        );
     }
 
     $pdo = getDatabaseConnection();
 
     if (!$pdo instanceof PDO) {
-        throw new RuntimeException('Invalid PDO database connection.');
+        throw new RuntimeException(
+            'Invalid PDO database connection.'
+        );
     }
 
     $sql = '
@@ -64,17 +75,24 @@ try {
 
     $params = [];
 
-    if (!empty($_GET['status'])) {
+    // Filter by incident status.
+    if (isset($_GET['status']) && trim((string) $_GET['status']) !== '') {
         $sql .= ' AND LOWER(status) = LOWER(:status)';
         $params['status'] = trim((string) $_GET['status']);
     }
 
-    if (!empty($_GET['type'])) {
+    // Filter by emergency type.
+    if (isset($_GET['type']) && trim((string) $_GET['type']) !== '') {
         $sql .= ' AND LOWER(emergency_type) = LOWER(:type)';
         $params['type'] = trim((string) $_GET['type']);
     }
 
-    $requestedLimit = filter_input(INPUT_GET, 'limit', FILTER_VALIDATE_INT);
+    // Limit results.
+    $requestedLimit = filter_input(
+        INPUT_GET,
+        'limit',
+        FILTER_VALIDATE_INT
+    );
 
     if ($requestedLimit === false || $requestedLimit === null) {
         $requestedLimit = 100;
@@ -82,7 +100,8 @@ try {
 
     $limit = max(1, min(500, $requestedLimit));
 
-    $sql .= ' ORDER BY reported_at DESC NULLS LAST, incident_id DESC LIMIT ' . $limit;
+    $sql .= ' ORDER BY reported_at DESC NULLS LAST,
+              incident_id DESC LIMIT ' . $limit;
 
     $stmt = $pdo->prepare($sql);
     $stmt->execute($params);
@@ -110,7 +129,10 @@ try {
     ]);
 
 } catch (Throwable $e) {
-    error_log('MDRRMO incident list API error: ' . $e->getMessage());
+
+    error_log(
+        'MDRRMO incident list API error: ' . $e->getMessage()
+    );
 
     mdrrmoIncidentListResponse(500, [
         'success' => false,
