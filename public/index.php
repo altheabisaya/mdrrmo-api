@@ -1,7 +1,6 @@
 <?php
-header('Content-Type: application/json; charset=utf-8');
 
 echo json_encode([
     'success' => true,
-    'message' => 'Malitbog MDRRMO API is running.'
-]);
+    'message' => 'Pintuyan MDRRMO API is running.'
+], JSON_UNESCAPED_SLASHES);
