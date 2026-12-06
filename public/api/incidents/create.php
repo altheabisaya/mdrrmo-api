@@ -25,6 +25,67 @@ function respond(int $status, array $data): never
    exit;
 }
 
+/**
+* Uploads an image to Cloudinary (signed upload) and returns its https URL,
+* or null on failure. Needs these Render environment variables:
+* CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET
+*/
+function uploadPhotoToCloudinary(string $filePath, string $mime): ?string
+{
+   $cloudName = getenv('CLOUDINARY_CLOUD_NAME') ?: '';
+   $apiKey = getenv('CLOUDINARY_API_KEY') ?: '';
+   $apiSecret = getenv('CLOUDINARY_API_SECRET') ?: '';
+
+   if ($cloudName === '' || $apiKey === '' || $apiSecret === '') {
+       error_log('MDRRMO: Cloudinary environment variables are not set.');
+       return null;
+   }
+
+   $timestamp = time();
+   $folder = 'mdrrmo_incidents';
+
+   // Cloudinary signature: params sorted alphabetically, then the secret.
+   $signature = sha1(
+       'folder=' . $folder . '&timestamp=' . $timestamp . $apiSecret
+   );
+
+   $ch = curl_init(
+       'https://api.cloudinary.com/v1_1/' . rawurlencode($cloudName) . '/image/upload'
+   );
+
+   curl_setopt_array($ch, [
+       CURLOPT_POST => true,
+       CURLOPT_RETURNTRANSFER => true,
+       CURLOPT_TIMEOUT => 30,
+       CURLOPT_POSTFIELDS => [
+           'file' => new CURLFile($filePath, $mime, 'photo'),
+           'api_key' => $apiKey,
+           'timestamp' => (string)$timestamp,
+           'folder' => $folder,
+           'signature' => $signature
+       ]
+   ]);
+
+   $body = curl_exec($ch);
+   $status = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+   $curlError = curl_error($ch);
+   curl_close($ch);
+
+   if ($body === false || $status !== 200) {
+       error_log(
+           'MDRRMO Cloudinary upload failed (HTTP ' . $status . '): ' .
+           ($curlError !== '' ? $curlError : (string)$body)
+       );
+       return null;
+   }
+
+   $result = json_decode((string)$body, true);
+
+   return is_array($result) && !empty($result['secure_url'])
+       ? (string)$result['secure_url']
+       : null;
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
    http_response_code(204);
    exit;
@@ -138,9 +199,12 @@ try {
 
    /*
     * Optional photo:
-    * Validate the uploaded file. This code does not store the photo.
-    * Photo storage needs a separate column or file-storage implementation.
+    * Validate the uploaded file, then upload it to Cloudinary and save
+    * the public URL in photo_url. Render's disk is wiped on every deploy,
+    * so photos are NOT stored on the server itself.
     */
+   $photoUrl = null;
+
    if (isset($_FILES['photo']) &&
        $_FILES['photo']['error'] !== UPLOAD_ERR_NO_FILE) {
 
@@ -174,6 +238,20 @@ try {
                'message' => 'Upload a JPEG, PNG, WEBP, or GIF image.'
            ]);
        }
+
+       $photoUrl = uploadPhotoToCloudinary(
+           $_FILES['photo']['tmp_name'],
+           $mime
+       );
+
+       if ($photoUrl === null) {
+           respond(502, [
+               'success' => false,
+               'message' => 'The photo could not be saved. Please try again, or send the report without a photo.'
+           ]);
+       }
+
+       error_log('MDRRMO photo uploaded: ' . $photoUrl);
    }
 
    $pdo = getDatabaseConnection();
@@ -196,6 +274,7 @@ try {
            geom,
            description,
            persons_affected,
+           photo_url,
            status,
            reported_at,
            updated_at
@@ -211,6 +290,7 @@ try {
            ),
            :description,
            :persons_affected,
+           :photo_url,
            'reported',
            CURRENT_TIMESTAMP,
            CURRENT_TIMESTAMP
@@ -228,7 +308,8 @@ try {
        ':geom_longitude' => $longitude,
        ':geom_latitude' => $latitude,
        ':description' => $description,
-       ':persons_affected' => $personsAffected
+       ':persons_affected' => $personsAffected,
+       ':photo_url' => $photoUrl
    ]);
 
    $incident = $stmt->fetch(PDO::FETCH_ASSOC);
@@ -243,7 +324,8 @@ try {
        'success' => true,
        'message' => 'Emergency report submitted successfully.',
        'incident_id' => (int)$incident['incident_id'],
-       'reported_at' => $incident['reported_at']
+       'reported_at' => $incident['reported_at'],
+       'photo_url' => $photoUrl
    ]);
 
 } catch (Throwable $e) {
