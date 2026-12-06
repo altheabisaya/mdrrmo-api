@@ -130,7 +130,8 @@ try {
             longitude,
             gps_accuracy,
             status,
-            reported_at
+            reported_at,
+            photo_url
         FROM public.emergency_incidents
     ' . $where . '
         ORDER BY reported_at DESC NULLS LAST, incident_id DESC
