@@ -1,71 +1,100 @@
 <?php
+declare(strict_types=1);
 
-header('Content-Type: application/json');
+/*
+ * MDRRMO Incident View API
+ * GET /api/incidents/view.php?id=23
+ */
 
-require_once _DIR_ . '/../../../src/database.php';
+header('Content-Type: application/json; charset=utf-8');
+header('Access-Control-Allow-Origin: *');
+header('Access-Control-Allow-Methods: GET, OPTIONS');
+header('Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With');
+header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+
+function mdrrmoIncidentViewResponse(int $statusCode, array $payload): void
+{
+    http_response_code($statusCode);
+    echo json_encode(
+        $payload,
+        JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE
+    );
+    exit;
+}
+
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'OPTIONS') {
+    http_response_code(204);
+    exit;
+}
 
 try {
+    $id = filter_input(INPUT_GET, 'id', FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
 
-   if (!isset($_GET['id'])) {
+    if (!is_int($id)) {
+        mdrrmoIncidentViewResponse(400, [
+            'success' => false,
+            'message' => 'A valid incident ID is required.'
+        ]);
+    }
 
-       http_response_code(400);
+    // Same helper as list.php.
+    $databaseFile = dirname(__DIR__, 3) . '/src/db_connection.php';
 
-       echo json_encode([
-           'success' => false,
-           'message' => 'Incident ID is required.'
-       ]);
+    if (!is_file($databaseFile) || !is_readable($databaseFile)) {
+        throw new RuntimeException('Database connection helper not found.');
+    }
 
-       exit;
-   }
+    require_once $databaseFile;
 
-   $id = (int) $_GET['id'];
+    $pdo = getDatabaseConnection();
 
-   $pdo = getDatabaseConnection();
+    $stmt = $pdo->prepare('
+        SELECT
+            incident_id,
+            emergency_type,
+            description,
+            persons_affected,
+            latitude,
+            longitude,
+            gps_accuracy,
+            photo_path,
+            status,
+            reported_at
+        FROM public.emergency_incidents
+        WHERE incident_id = :id
+        LIMIT 1
+    ');
+    $stmt->execute(['id' => $id]);
 
-   $sql = "
-       SELECT
-           id,
-           incident_type,
-           description,
-           latitude,
-           longitude,
-           status,
-           created_at
-       FROM incidents
-       WHERE id = :id
-   ";
+    $incident = $stmt->fetch(PDO::FETCH_ASSOC);
 
-   $stmt = $pdo->prepare($sql);
+    if (!$incident) {
+        mdrrmoIncidentViewResponse(404, [
+            'success' => false,
+            'message' => 'Incident not found.'
+        ]);
+    }
 
-   $stmt->execute([
-       ':id' => $id
-   ]);
+    $incident['incident_id']      = (int) $incident['incident_id'];
+    $incident['persons_affected'] = (int) ($incident['persons_affected'] ?? 0);
 
-   $incident = $stmt->fetch();
+    foreach (['latitude', 'longitude', 'gps_accuracy'] as $field) {
+        $incident[$field] = (isset($incident[$field]) && is_numeric($incident[$field]))
+            ? (float) $incident[$field]
+            : null;
+    }
 
-   if (!$incident) {
-
-       http_response_code(404);
-
-       echo json_encode([
-           'success' => false,
-           'message' => 'Incident not found.'
-       ]);
-
-       exit;
-   }
-
-   echo json_encode([
-       'success' => true,
-       'data' => $incident
-   ]);
+    mdrrmoIncidentViewResponse(200, [
+        'success' => true,
+        'message' => 'Emergency report retrieved successfully.',
+        'data'    => $incident
+    ]);
 
 } catch (Throwable $e) {
+    error_log('MDRRMO incident view API error: ' . $e->getMessage());
 
-   http_response_code(500);
-
-   echo json_encode([
-       'success' => false,
-       'message' => $e->getMessage()
-   ]);
+    mdrrmoIncidentViewResponse(500, [
+        'success' => false,
+        'message' => 'Unable to retrieve the emergency report.'
+    ]);
 }
