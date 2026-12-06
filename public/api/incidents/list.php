@@ -22,7 +22,6 @@ declare(strict_types=1);
 header('Content-Type: application/json; charset=utf-8');
 header('Access-Control-Allow-Origin: *');
 header('Access-Control-Allow-Methods: GET, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, Authorization');
 header('Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With');
 header('Access-Control-Max-Age: 86400');
 header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
@@ -32,78 +31,55 @@ function mdrrmoIncidentListResponse(int $statusCode, array $payload): void
     http_response_code($statusCode);
     echo json_encode(
         $payload,
-        JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE
         JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE
     );
     exit;
 }
-@@ -37,102 +55,148 @@ function mdrrmoIncidentListResponse(int $statusCode, array $payload): void
+
+// Browser CORS preflight.
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'OPTIONS') {
+    http_response_code(204);
+    exit;
+}
+
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'GET') {
+    mdrrmoIncidentListResponse(405, [
+        'success' => false,
+        'message' => 'Method not allowed. Use GET.'
+    ]);
+}
+
+try {
     $databaseFile = dirname(__DIR__, 3) . '/src/db_connection.php';
 
     if (!is_file($databaseFile) || !is_readable($databaseFile)) {
-        throw new RuntimeException(
-            'Database connection helper not found.'
-        );
         throw new RuntimeException('Database connection helper not found.');
     }
 
     require_once $databaseFile;
 
     if (!function_exists('getDatabaseConnection')) {
-        throw new RuntimeException(
-            'getDatabaseConnection() is not defined.'
-        );
         throw new RuntimeException('getDatabaseConnection() is not defined.');
     }
 
     $pdo = getDatabaseConnection();
 
     if (!$pdo instanceof PDO) {
-        throw new RuntimeException(
-            'Invalid PDO database connection.'
-        );
         throw new RuntimeException('Invalid PDO database connection.');
     }
-
-    $sql = '
-        SELECT
-            incident_id,
-            emergency_type,
-            description,
-            persons_affected,
-            latitude,
-            longitude,
-            gps_accuracy,
-            status,
-            reported_at
-        FROM public.emergency_incidents
-        WHERE 1 = 1
-    ';
 
     $where  = ' WHERE 1 = 1';
     $params = [];
 
     // Return a single incident by ID.
-    $incidentId = filter_input(
-        INPUT_GET,
-        'id',
-        FILTER_VALIDATE_INT,
-        ['options' => ['min_range' => 1]]
-    );
-
+    $incidentId = filter_input(INPUT_GET, 'id', FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
     if (is_int($incidentId)) {
         $where .= ' AND incident_id = :id';
         $params['id'] = $incidentId;
     }
 
-    // Return only incidents newer than a known ID (used by Command Center polling).
-    $sinceId = filter_input(
-        INPUT_GET,
-        'since_id',
-        FILTER_VALIDATE_INT,
-        ['options' => ['min_range' => 0]]
-    );
-
+    // Return only incidents newer than a known ID (Command Center polling).
+    $sinceId = filter_input(INPUT_GET, 'since_id', FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
     if (is_int($sinceId)) {
         $where .= ' AND incident_id > :since_id';
         $params['since_id'] = $sinceId;
@@ -111,35 +87,23 @@ function mdrrmoIncidentListResponse(int $statusCode, array $payload): void
 
     // Filter by incident status.
     if (isset($_GET['status']) && trim((string) $_GET['status']) !== '') {
-        $sql .= ' AND LOWER(status) = LOWER(:status)';
         $where .= ' AND LOWER(status) = LOWER(:status)';
         $params['status'] = trim((string) $_GET['status']);
     }
 
     // Filter by emergency type.
     if (isset($_GET['type']) && trim((string) $_GET['type']) !== '') {
-        $sql .= ' AND LOWER(emergency_type) = LOWER(:type)';
         $where .= ' AND LOWER(emergency_type) = LOWER(:type)';
         $params['type'] = trim((string) $_GET['type']);
     }
 
-    // Limit results.
-    $requestedLimit = filter_input(
-        INPUT_GET,
-        'limit',
-        FILTER_VALIDATE_INT
-    );
+    // Limit results (1..500, default 100).
     $requestedLimit = filter_input(INPUT_GET, 'limit', FILTER_VALIDATE_INT);
-
-    if ($requestedLimit === false || $requestedLimit === null) {
     if (!is_int($requestedLimit)) {
         $requestedLimit = 100;
     }
-
     $limit = max(1, min(500, $requestedLimit));
 
-    $sql .= ' ORDER BY reported_at DESC NULLS LAST,
-              incident_id DESC LIMIT ' . $limit;
     $sql = '
         SELECT
             incident_id,
@@ -149,6 +113,7 @@ function mdrrmoIncidentListResponse(int $statusCode, array $payload): void
             latitude,
             longitude,
             gps_accuracy,
+            photo_path,
             status,
             reported_at
         FROM public.emergency_incidents
@@ -158,24 +123,18 @@ function mdrrmoIncidentListResponse(int $statusCode, array $payload): void
 
     $stmt = $pdo->prepare($sql);
     $stmt->execute($params);
-
     $incidents = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
     foreach ($incidents as &$incident) {
-        $incident['incident_id'] = (int) $incident['incident_id'];
-        $incident['persons_affected'] = (int) $incident['persons_affected'];
         $incident['incident_id']      = (int) $incident['incident_id'];
         $incident['persons_affected'] = (int) ($incident['persons_affected'] ?? 0);
 
         foreach (['latitude', 'longitude', 'gps_accuracy'] as $field) {
-            if (isset($incident[$field]) && is_numeric($incident[$field])) {
-                $incident[$field] = (float) $incident[$field];
-            } else {
-                $incident[$field] = null;
-            }
+            $incident[$field] = (isset($incident[$field]) && is_numeric($incident[$field]))
+                ? (float) $incident[$field]
+                : null;
         }
     }
-
     unset($incident);
 
     // Summary for the stat cards (whole table, not affected by filters or limit).
@@ -188,9 +147,9 @@ function mdrrmoIncidentListResponse(int $statusCode, array $payload): void
         GROUP BY 1
     ");
 
-    $byStatus      = [];
-    $totalReports  = 0;
-    $totalPersons  = 0;
+    $byStatus     = [];
+    $totalReports = 0;
+    $totalPersons = 0;
 
     foreach ($summaryStmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
         $byStatus[$row['status_key']] = (int) $row['total'];
@@ -203,10 +162,6 @@ function mdrrmoIncidentListResponse(int $statusCode, array $payload): void
         ->fetchColumn();
 
     mdrrmoIncidentListResponse(200, [
-        'success' => true,
-        'message' => 'Emergency reports retrieved successfully.',
-        'count' => count($incidents),
-        'data' => $incidents
         'success'            => true,
         'message'            => 'Emergency reports retrieved successfully.',
         'count'              => count($incidents),
@@ -221,11 +176,10 @@ function mdrrmoIncidentListResponse(int $statusCode, array $payload): void
     ]);
 
 } catch (Throwable $e) {
-
-    error_log(
-        'MDRRMO incident list API error: ' . $e->getMessage()
-    );
     error_log('MDRRMO incident list API error: ' . $e->getMessage());
 
     mdrrmoIncidentListResponse(500, [
         'success' => false,
+        'message' => 'Unable to retrieve emergency reports.'
+    ]);
+}
