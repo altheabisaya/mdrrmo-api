@@ -54,7 +54,7 @@ try {
      * Current file:
      * /var/www/html/api/incidents/list.php
      */
-    $databaseFile = dirname(_DIR_, 3)
+    $databaseFile = dirname(__DIR__, 3)
         . '/src/db_connection.php';
 
     if (!is_file($databaseFile)) {
